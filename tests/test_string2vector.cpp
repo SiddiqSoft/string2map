@@ -1,3 +1,5 @@
+#include <string_view>
+
 #include "gtest/gtest.h"
 #include "../include/siddiqsoft/string2vector.hpp"
 
@@ -128,6 +130,28 @@ namespace siddiqsoft::string2vector
         EXPECT_EQ(2, kv.size());
         EXPECT_EQ("hello", kv[0]);
         EXPECT_EQ("world", kv[1]);
+    }
+
+    TEST(string2vector, borrowed_string_view_tokens)
+    {
+        const std::string src    = ",one,;two;";
+        const auto        tokens = parse<std::string_view>(src, ",;");
+        ASSERT_EQ(2u, tokens.size());
+        EXPECT_EQ("one", tokens[0]);
+        EXPECT_EQ(src.data() + 1, tokens[0].data());
+        EXPECT_EQ("two", tokens[1]);
+        EXPECT_EQ(src.data() + 6, tokens[1].data());
+    }
+
+    TEST(string2vector, borrowed_wstring_view_tokens)
+    {
+        const std::wstring src    = L"one//two";
+        const auto         tokens = parse<std::wstring_view>(src, L"/");
+        ASSERT_EQ(2u, tokens.size());
+        EXPECT_EQ(L"one", tokens[0]);
+        EXPECT_EQ(src.data(), tokens[0].data());
+        EXPECT_EQ(L"two", tokens[1]);
+        EXPECT_EQ(src.data() + 5, tokens[1].data());
     }
 
 } // namespace siddiqsoft::string2vector

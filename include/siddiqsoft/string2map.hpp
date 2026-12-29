@@ -42,6 +42,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 #include <map>
 #include <unordered_map>
@@ -52,6 +54,11 @@ namespace siddiqsoft::string2map
 {
     namespace internal_helpers
     {
+        // Only a view source makes src.substr() borrow the original characters.
+        template <typename T, typename D>
+        concept borrowed_strings = std::is_same_v<T, D> &&
+                                   (std::is_same_v<T, std::string_view> || std::is_same_v<T, std::wstring_view>);
+
         static auto n2w(const std::string& srcStr) -> std::wstring
         {
             if (srcStr.empty()) return {};
@@ -93,11 +100,17 @@ namespace siddiqsoft::string2map
         }
     } // namespace internal_helpers
 
-    /// @brief Given a string which contains a key-value pair, extract them into a map of the same type.
-    /// @tparam T Must be either std::string or std::wstring or std::u8string
-    /// @tparam D Destination type: if T is std::string then this may be std::wstring and vice-versa. Defaults to T.
+    // Reject temporary owners before they can implicitly convert to a view.
+    template <typename T, typename D = T, typename R = std::map<D, D>, typename Char, typename Traits, typename Alloc>
+        requires internal_helpers::borrowed_strings<T, D>
+    static R parse(const std::basic_string<Char, Traits, Alloc>&&, const T&, const T&, const T& = T {}) = delete;
+
+    /// @brief Extract key-value pairs from a string or string view.
+    /// @tparam T std::string, std::wstring, std::string_view or std::wstring_view
+    /// @tparam D Defaults to T. Only owning strings support conversion between narrow and wide characters.
     /// @tparam R Defaults to std::map but you can use std::multimap if you wish to tackle duplicates in the src string or std::unordered_map
-    /// @param src Must be either std::string or std::wstring or std::u8string
+    /// @param src For views, keep the underlying buffer alive, at the same address and unchanged
+    ///            for the lifetime of all returned keys and values. Changing keys breaks ordering or hashing.
     /// @param keyDelimiter Delimiter for the key portion. Example: ": " or ":" or "="
     /// @param valueDelimiter The "line terminator" delimiter which defines the value. Example: "\r\n".
     /// @param terminalDelimiter The "end of frame" delimiter which defines the section. Stop processing if we encounter this value. Defaults to {}
@@ -105,10 +118,11 @@ namespace siddiqsoft::string2map
     template <typename T, typename D = T, typename R = std::map<D, D>>
     static R parse(const T& src, const T& keyDelimiter, const T& valueDelimiter, const T& terminalDelimiter = T {}) noexcept(false)
     {
-        if constexpr ((std::is_same_v<T, std::string> || std::is_same_v<T, std::wstring>) &&
-                      (std::is_same_v<D, std::string> || std::is_same_v<D, std::wstring>) &&
-                      ((std::is_same_v<R, std::map<D, D>> || std::is_same_v<R, std::multimap<D, D>> ||
-                        std::is_same_v<R, std::unordered_map<D, D>>)))
+        constexpr bool owning = (std::is_same_v<T, std::string> || std::is_same_v<T, std::wstring>) &&
+                                (std::is_same_v<D, std::string> || std::is_same_v<D, std::wstring>);
+        if constexpr ((owning || internal_helpers::borrowed_strings<T, D>) &&
+                      (std::is_same_v<R, std::map<D, D>> || std::is_same_v<R, std::multimap<D, D>> ||
+                       std::is_same_v<R, std::unordered_map<D, D>>))
         {
             R resultMap {};
 

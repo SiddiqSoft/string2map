@@ -1,6 +1,9 @@
 #include <string>
+#include <string_view>
+#include <iterator>
 #include <map>
 #include <unordered_map>
+#include <utility>
 
 #include "gtest/gtest.h"
 
@@ -69,8 +72,8 @@ namespace siddiqsoft::string2map
         // Note that we will stop at the \r\n\r\n which means the last section my: body is *NOT* going to be part of the decode!
         auto kvmap = siddiqsoft::string2map::parse<std::wstring, std::wstring, std::unordered_map<std::wstring, std::wstring>>(
                 sampleStr, L": "s, L"\r\n"s, L"\r\n\r\n"s);
-        // In an unordered_map the keys are unique so the two "Host: " will fold into a single (last one wins) element.
         EXPECT_EQ(3, kvmap.size());
+        EXPECT_EQ(L"Duplicate", kvmap.at(L"Host"));
     }
 
     TEST(string2map, wstring_wstring_multimap)
@@ -122,8 +125,8 @@ namespace siddiqsoft::string2map
         // Note that we will stop at the \r\n\r\n which means the last section my: body is *NOT* going to be part of the decode!
         auto kvmap = siddiqsoft::string2map::parse<std::wstring, std::string, std::unordered_map<std::string, std::string>>(
                 sampleStr, L": "s, L"\r\n"s, L"\r\n\r\n"s);
-        // In an unordered_map the keys are unique so the two "Host: " will fold into a single (last one wins) element.
         EXPECT_EQ(3, kvmap.size());
+        EXPECT_EQ("Duplicate", kvmap.at("Host"));
     }
 
     TEST(string2map, wstring_string_multimap)
@@ -309,6 +312,126 @@ namespace siddiqsoft::string2map
         auto        kvmap = siddiqsoft::string2map::parse<string>(src, ": "s, "\r\n"s, "\r\n\r\n"s);
         EXPECT_EQ(1, kvmap.size());
         EXPECT_EQ("1", kvmap["a"]);
+    }
+
+    // ---- Borrowed keys and values ----
+
+    template <typename View, typename Source>
+    concept can_borrow = requires { parse<View>(std::declval<Source>(), View {}, View {}); };
+
+    static_assert(can_borrow<std::string_view, std::string&>);
+    static_assert(can_borrow<std::wstring_view, const std::wstring&>);
+    static_assert(!can_borrow<std::string_view, std::string>);
+    static_assert(!can_borrow<std::wstring_view, std::wstring>);
+    static_assert(!can_borrow<std::string_view, const std::string>);
+
+    template <typename View, typename Source>
+    concept can_borrow_multimap = requires(View delimiter) {
+        parse<View, View, std::multimap<View, View>>(std::declval<Source>(), delimiter, delimiter, delimiter);
+    };
+
+    static_assert(can_borrow_multimap<std::wstring_view, const std::wstring&>);
+    static_assert(!can_borrow_multimap<std::wstring_view, const std::wstring>);
+
+    template <typename View>
+    void check_borrowed_maps(View src, View keyDelimiter, View valueDelimiter, View terminal)
+    {
+        // Both inputs start with "id=>one||id=>two". Check each occurrence's own storage.
+        const auto checkEntry = [src](const auto& entry, std::size_t offset) {
+            ASSERT_EQ(src.data() + offset, entry.first.data());
+            ASSERT_EQ(src.data() + offset + 4, entry.second.data());
+            EXPECT_EQ(src.substr(offset, 2), entry.first);
+            EXPECT_EQ(src.substr(offset + 4, 3), entry.second);
+        };
+
+        const auto ordered = parse(src, keyDelimiter, valueDelimiter, terminal);
+        ASSERT_EQ(1u, ordered.size());
+        checkEntry(*ordered.begin(), 0);
+
+        const auto hashed = parse<View, View, std::unordered_map<View, View>>(src, keyDelimiter, valueDelimiter, terminal);
+        ASSERT_EQ(1u, hashed.size());
+        checkEntry(*hashed.begin(), 0);
+
+        const auto all = parse<View, View, std::multimap<View, View>>(src, keyDelimiter, valueDelimiter, terminal);
+        ASSERT_EQ(2u, all.size());
+        checkEntry(*all.begin(), 0);
+        checkEntry(*std::next(all.begin()), 9);
+    }
+
+    TEST(string2map, borrowed_string_view_containers)
+    {
+        using namespace std::literals;
+
+        const std::string storage = "##id=>one||id=>two<end>||other=>body";
+        check_borrowed_maps(std::string_view{storage}.substr(2), "=>"sv, "||"sv, "<end>"sv);
+    }
+
+    TEST(string2map, borrowed_wstring_view_containers)
+    {
+        using namespace std::literals;
+
+        const std::wstring storage = L"id=>one||id=>two||||other=>body";
+        check_borrowed_maps(std::wstring_view{storage}, L"=>"sv, L"||"sv, L"||||"sv);
+    }
+
+    TEST(string2map, borrowed_empty_inputs_and_terminal)
+    {
+        using namespace std::literals;
+
+        EXPECT_TRUE(parse(""sv, "="sv, "&"sv).empty());
+        EXPECT_TRUE(parse("a=1"sv, ""sv, "&"sv).empty());
+        EXPECT_TRUE(parse("a=1"sv, "="sv, ""sv).empty());
+        EXPECT_TRUE(parse<std::wstring_view>({}, L"=", L"&").empty());
+        EXPECT_TRUE(parse<std::wstring_view>(L"=bad&x=1", L"=", L"&").empty());
+        EXPECT_TRUE(parse(L"#a=1"sv, L"="sv, L"&"sv, L"#"sv).empty());
+        EXPECT_TRUE(parse(L"key#x=1"sv, L"="sv, L"&"sv, L"#"sv).empty());
+    }
+
+    TEST(string2map, borrowed_empty_values)
+    {
+        const std::string src    = "a=&b=two&c=";
+        const auto        fields = parse<std::string_view>(src, "=", "&");
+        ASSERT_EQ(3u, fields.size());
+        EXPECT_TRUE(fields.at("a").empty());
+        EXPECT_EQ(src.data() + 2, fields.at("a").data());
+        EXPECT_EQ("two", fields.at("b"));
+        EXPECT_TRUE(fields.at("c").empty());
+        EXPECT_EQ(src.data() + src.size(), fields.at("c").data());
+    }
+
+    TEST(string2map, borrowed_bounded_wstring_view)
+    {
+        using namespace std::literals;
+
+        const std::wstring storage = L"##k=a\0b&ignored=value"s;
+        const auto         fields  = parse<std::wstring_view>(std::wstring_view{storage}.substr(2, 5), L"=", L"&");
+        ASSERT_EQ(1u, fields.size());
+        EXPECT_EQ(storage.data() + 2, fields.begin()->first.data());
+        EXPECT_EQ(L"a\0b"sv, fields.at(L"k"));
+        EXPECT_EQ(storage.data() + 4, fields.at(L"k").data());
+    }
+
+    TEST(string2map, unsupported_view_combinations)
+    {
+        using namespace std::literals;
+
+        EXPECT_THROW((parse<std::string, std::string_view>("a=1"s, "=", "&")), std::runtime_error);
+        EXPECT_THROW((parse<std::string_view, std::string>("a=1"sv, "=", "&")), std::runtime_error);
+        EXPECT_THROW((parse<std::string_view, std::wstring_view>("a=1"sv, "=", "&")), std::runtime_error);
+        EXPECT_THROW((parse<std::wstring_view, std::string_view>(L"a=1"sv, L"=", L"&")), std::runtime_error);
+    }
+
+    TEST(string2map, owning_results_from_temporary_strings)
+    {
+        using namespace std::literals;
+
+        const auto parseOwned = &parse<std::string>;
+        const auto owned      = parseOwned("id=one&id=two"s, "=", "&", "");
+        const auto wide       = parse<std::string, std::wstring>("id=one&id=two"s, "=", "&");
+        const auto narrow     = parse<std::wstring, std::string>(L"id=one&id=two"s, L"=", L"&");
+        EXPECT_EQ("one", owned.at("id"));
+        EXPECT_EQ(L"one", wide.at(L"id"));
+        EXPECT_EQ("one", narrow.at("id"));
     }
 
 } // namespace siddiqsoft::string2map
